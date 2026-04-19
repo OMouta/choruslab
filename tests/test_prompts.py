@@ -66,3 +66,19 @@ class PromptBuilderTests(unittest.TestCase):
                 scenario.characters[0],
                 transcript_window_size=-1,
             )
+
+    def test_prompt_builder_includes_round_guidance_and_director_note(self) -> None:
+        scenario = make_scenario(max_rounds=4)
+        prompt = build_character_prompt(
+            scenario,
+            scenario.characters[0],
+            current_round=3,
+            max_rounds=4,
+            director_note="Push toward a concrete final answer this round.",
+        )
+
+        self.assertIn("Round status", prompt)
+        self.assertIn("Current round: 3 of 4", prompt)
+        self.assertIn("Rounds remaining including this one: 2", prompt)
+        self.assertIn("Director note", prompt)
+        self.assertIn("Push toward a concrete final answer this round.", prompt)

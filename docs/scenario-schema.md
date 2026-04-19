@@ -10,7 +10,7 @@ ChorusLab scenarios are YAML files that describe the premise, rules, termination
 | `description` | Yes | string | Core scenario premise. |
 | `scene_setup` | No | string | Extra context for the opening state. |
 | `rules` | No | list of strings | Scenario-wide constraints included in prompts. |
-| `termination` | Yes | object | Must include `max_rounds` for MVP. |
+| `termination` | Yes | object | Must include `max_rounds`. |
 | `initial_world_state` | No | object | Reserved basic world-state payload. |
 | `characters` | Yes | list | Minimum 2 character entries. |
 
@@ -26,7 +26,7 @@ ChorusLab scenarios are YAML files that describe the premise, rules, termination
 | Field | Required | Type | Notes |
 | --- | --- | --- | --- |
 | `name` | Yes | string | Must be unique across characters. |
-| `provider` | Yes | string | MVP supports `ollama`. |
+| `provider` | Yes | string | Current built-in provider support is `ollama`. |
 | `model` | Yes | string | Must be available from the configured provider when reachable. |
 | `personality` | Yes | string | Used in prompt construction. |
 | `goals` | No | list of strings | Character motivations. |
@@ -74,3 +74,4 @@ The repository includes ready-to-run samples:
 - [../scenarios/trolley.yaml](../scenarios/trolley.yaml)
 - [../scenarios/courtroom.yaml](../scenarios/courtroom.yaml)
 - [../scenarios/negotiation.yaml](../scenarios/negotiation.yaml)
+- [../scenarios/math.yaml](../scenarios/math.yaml)

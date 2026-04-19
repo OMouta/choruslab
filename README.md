@@ -44,6 +44,12 @@ py -3 -m choruslab.cli.app validate scenarios/trolley.yaml
 py -3 -m choruslab.cli.app run scenarios/trolley.yaml
 ```
 
+You can also resume from a saved JSON transcript:
+
+```bash
+py -3 -m choruslab.cli.app run transcripts/trolley.json
+```
+
 ### 5. Save a transcript
 
 Save JSON to the default `transcripts/` directory:
@@ -63,7 +69,7 @@ py -3 -m choruslab.cli.app run scenarios/trolley.yaml --save --output transcript
 
 ### `run`
 
-Run a validated scenario simulation.
+Run a validated scenario simulation from either a scenario YAML file or a saved JSON transcript.
 
 ```bash
 py -3 -m choruslab.cli.app run scenarios/trolley.yaml --max-rounds 2 --no-color
@@ -74,9 +80,35 @@ Options:
 - `--max-rounds`: override the scenario's configured round limit
 - `--seed`: reserved reproducibility metadata field
 - `--stream`: stream output when the provider supports it
+- `--show-thinking` / `--hide-thinking`: show or hide model reasoning when the provider exposes it
 - `--save`: write a transcript after the run
 - `--output`: explicit transcript file path, with `.json` or `.md`
 - `--no-color`: disable ANSI color formatting
+
+## Interactive Run UI
+
+When you run without `--no-color` in a real terminal, ChorusLab opens an interactive TUI.
+
+Core controls:
+
+- `Ctrl+O`: expand or collapse reasoning
+- `A`: toggle manual round approval mode
+- `D`: focus the director-note input for the next approved round
+- `Enter`: approve the waiting round when manual mode is on
+- `Space`: pause or resume generation
+- `Ctrl+N`: add one more round to the run
+- `J`: save the current transcript as JSON
+- `M`: save the current transcript as Markdown
+- `X`: quit the TUI
+- `Ctrl+C`: guarded quit, press twice to exit
+- `End`: jump back to the bottom of the transcript
+
+Manual steering:
+
+- In automatic mode, rounds continue on their own until the run ends.
+- In manual round mode, ChorusLab waits at round boundaries until you approve the next round.
+- Between approvals, you can type a director note and save it for the next round.
+- Director notes are injected into the next round's prompts and recorded in transcript metadata.
 
 ### `validate`
 
@@ -126,13 +158,14 @@ See [docs/scenario-schema.md](docs/scenario-schema.md) for the full schema refer
 
 ## Built-In Scenarios
 
-The repository ships with three example scenarios:
+The repository ships with four example scenarios:
 
 - [scenarios/trolley.yaml](scenarios/trolley.yaml)
 - [scenarios/courtroom.yaml](scenarios/courtroom.yaml)
 - [scenarios/negotiation.yaml](scenarios/negotiation.yaml)
+- [scenarios/math.yaml](scenarios/math.yaml)
 
-These examples currently use the model names available in this repository's default setup. If your Ollama installation has different model names, run `list-models` and update the `model` fields accordingly.
+These examples currently use gemma4:e4b, but you can edit the `model` field to test with any Ollama model on your machine. If your Ollama installation has different model names, run `list-models` and update the `model` fields accordingly.
 
 ## Transcript Exports
 
@@ -142,6 +175,26 @@ ChorusLab exports transcripts in two formats:
 - Markdown: human-readable transcript with metadata and round-structured dialogue
 
 If you pass `--save` without `--output`, ChorusLab writes a timestamped JSON transcript into the `transcripts/` directory.
+
+Saved JSON transcripts can be loaded back into `run` to continue a conversation from the recorded state:
+
+```bash
+py -3 -m choruslab.cli.app run transcripts/trolley-20260419T120000Z.json
+```
+
+When resuming from JSON, ChorusLab reloads the original scenario from the transcript's `config_reference`, restores the transcript and turn order, and continues from the next speaker.
+
+## Prompt Behavior
+
+Each character prompt includes:
+
+- the scenario title, description, scene setup, and rules
+- the character's personality, goals, style, and private knowledge
+- a recent transcript window
+- the current round number and rounds remaining
+- an optional director note for the current round
+
+This helps models know when a run is nearing the end so they can wrap up more cleanly.
 
 ## Development
 

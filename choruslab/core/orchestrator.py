@@ -115,6 +115,8 @@ class SimulationOrchestrator:
         should_stop: Callable[[], bool] | None = None,
         wait_if_paused: Callable[[], None] | None = None,
         resolve_max_rounds: Callable[[], int] | None = None,
+        wait_for_turn: Callable[[Character, int], None] | None = None,
+        resolve_turn_context: Callable[[Character, int, int], Mapping[str, object] | None] | None = None,
     ) -> SimulationResult:
         """Run a scenario to completion in memory."""
         run_state = state or SimulationState()
@@ -141,11 +143,22 @@ class SimulationOrchestrator:
 
                 character = selector.get_active_character(run_state)
                 provider = providers[character.provider]
+                if wait_for_turn is not None:
+                    wait_for_turn(character, run_state.round_index)
+                if _should_stop(should_stop):
+                    run_state.set_termination_reason("manual stop")
+                    break
+                turn_context = dict(
+                    resolve_turn_context(character, run_state.round_index, max_rounds) or {}
+                ) if resolve_turn_context is not None else {}
                 prompt = build_character_prompt(
                     scenario,
                     character,
                     run_state.transcript.turns,
                     transcript_window_size=self.config.transcript_window_size,
+                    current_round=run_state.round_index,
+                    max_rounds=max_rounds,
+                    director_note=_resolve_director_note(turn_context),
                 )
 
                 request = GenerateRequest(
@@ -198,7 +211,10 @@ class SimulationOrchestrator:
                     provider=character.provider,
                     model=response.model,
                     text=sanitize_response_text(response.text),
-                    metadata={"finish_reason": response.finish_reason, **dict(response.raw)},
+                    metadata=_build_turn_metadata(
+                        response=response,
+                        turn_context=turn_context,
+                    ),
                 )
 
                 selector.advance(run_state)
@@ -401,3 +417,27 @@ def _resolve_max_rounds(default: int, callback: Callable[[], int] | None) -> int
     if isinstance(value, int) and value > 0:
         return value
     return default
+
+
+def _resolve_director_note(turn_context: Mapping[str, object]) -> str:
+    """Resolve an optional director note from turn context."""
+    note = turn_context.get("director_note")
+    if isinstance(note, str):
+        return note.strip()
+    return ""
+
+
+def _build_turn_metadata(
+    *,
+    response,
+    turn_context: Mapping[str, object],
+) -> dict[str, object]:
+    """Build transcript metadata for a completed turn."""
+    metadata: dict[str, object] = {
+        "finish_reason": response.finish_reason,
+        **dict(response.raw),
+    }
+    director_note = _resolve_director_note(turn_context)
+    if director_note:
+        metadata["director_note"] = director_note
+    return metadata

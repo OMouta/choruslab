@@ -510,7 +510,7 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
         from textual.app import App, ComposeResult
         from textual.containers import VerticalScroll
         from textual.reactive import reactive
-        from textual.widgets import Header, Static
+        from textual.widgets import Header, Input, Static
 
         class _App(App[_TextualRunOutcome]):
             CSS = """
@@ -545,6 +545,14 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                 color: #fafafa;
             }
 
+            #director-input {
+                height: 3;
+                margin: 0 1 1 1;
+                background: #18181b;
+                color: #fafafa;
+                border: tall #feb601;
+            }
+
             .round-label {
                 margin: 1 0 0 0;
             }
@@ -562,6 +570,9 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
 
             BINDINGS = [
                 ("ctrl+o", "toggle_reasoning", "Toggle reasoning"),
+                ("a", "toggle_manual_rounds", "Manual rounds"),
+                ("d", "focus_note_input", "Director note"),
+                ("enter", "approve_round", "Approve round"),
                 ("space", "toggle_pause", "Pause"),
                 ("ctrl+n", "add_round", "Add round"),
                 ("j", "save_json", "Save JSON"),
@@ -599,17 +610,28 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                 self._fallback_notices: set[str] = set()
                 self._resume_event = threading.Event()
                 self._resume_event.set()
+                self._round_gate_event = threading.Event()
+                self._round_gate_event.set()
                 self._stop_requested = threading.Event()
                 self._worker_finished = False
                 self._exit_when_finished = False
                 self._result = None
                 self._error: Exception | None = None
                 self._ctrl_c_armed_until = 0.0
+                self._manual_round_mode = False
+                self._approved_round_index = 0
+                self._pending_round_index: int | None = None
+                self._round_director_notes: dict[int, str] = {}
+                self._mounted_director_note_rounds: set[int] = set()
 
             def compose(self) -> ComposeResult:
                 yield Header(show_clock=False)
                 yield VerticalScroll(id="transcript")
                 yield Static(id="message-bar")
+                yield Input(
+                    placeholder="Director note for the next approved round. Press Enter to save.",
+                    id="director-input",
+                )
                 yield Static(id="status-bar")
 
             def on_mount(self) -> None:
@@ -617,6 +639,7 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                 self.sub_title = self.scenario.title
                 self.transcript = self.query_one("#transcript", VerticalScroll)
                 self.message_bar = self.query_one("#message-bar", Static)
+                self.note_input = self.query_one("#director-input", Input)
                 self.status_bar = self.query_one("#status-bar", Static)
                 self.set_focus(self.transcript)
                 self._mount_banner()
@@ -625,6 +648,30 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                 self._update_status_bar()
                 self.set_interval(0.12, self._tick_spinner)
                 threading.Thread(target=self._run_simulation, daemon=True).start()
+
+            def on_input_submitted(self, event: Input.Submitted) -> None:
+                if event.input is not self.note_input:
+                    return
+
+                note = event.value.strip()
+                target_round = self._next_note_round_index()
+                self.note_input.value = ""
+                self.set_focus(self.transcript)
+
+                if not note:
+                    self._round_director_notes.pop(target_round, None)
+                    self._set_message(
+                        f"Cleared director note for round {target_round}.",
+                        color="#feb601",
+                    )
+                else:
+                    self._round_director_notes[target_round] = note
+                    self._set_message(
+                        f"Saved director note for round {target_round}. "
+                        "Approve the round when you're ready.",
+                        color="#feb601",
+                    )
+                self._update_status_bar()
 
             def action_toggle_reasoning(self) -> None:
                 follow_bottom = self._should_follow_bottom()
@@ -641,6 +688,39 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
 
             def action_jump_bottom(self) -> None:
                 self._scroll_to_bottom()
+
+            def action_toggle_manual_rounds(self) -> None:
+                self._disarm_ctrl_c()
+                self._manual_round_mode = not self._manual_round_mode
+                if not self._manual_round_mode:
+                    self._pending_round_index = None
+                    self._approved_round_index = max(
+                        self._approved_round_index,
+                        self._current_round_index(),
+                    )
+                    self._round_gate_event.set()
+                    self._set_message("Automatic round progression enabled.")
+                else:
+                    self._set_message(
+                        "Manual rounds enabled. The next round will wait for approval. "
+                        "Press D to add a director note, then Enter to start the round."
+                    )
+                self._update_status_bar()
+
+            def action_focus_note_input(self) -> None:
+                self._disarm_ctrl_c()
+                self.note_input.focus()
+                target_round = self._next_note_round_index()
+                self._set_message(
+                    f"Editing director note for round {target_round}. Press Enter to save it.",
+                    color="#feb601",
+                )
+
+            def action_approve_round(self) -> None:
+                if self.focused is self.note_input:
+                    return
+                self._disarm_ctrl_c()
+                self._approve_pending_round()
 
             def action_toggle_pause(self) -> None:
                 if self._worker_finished:
@@ -739,6 +819,12 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                             classes="round-label",
                         )
                         self.transcript.mount(round_label)
+                        self._mount_director_note(
+                            saved_turn.round_index,
+                            saved_turn.metadata.get("director_note", "")
+                            if isinstance(saved_turn.metadata, dict)
+                            else "",
+                        )
                         last_round = saved_turn.round_index
 
                     turn = _TurnView(
@@ -792,6 +878,8 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                         should_stop=self._should_stop_requested,
                         wait_if_paused=self._wait_if_paused,
                         resolve_max_rounds=self._resolve_max_rounds,
+                        wait_for_turn=self._wait_for_turn_gate,
+                        resolve_turn_context=self._resolve_turn_context,
                     )
                 except Exception as exc:
                     self.call_from_thread(self._finish_with_error, exc)
@@ -821,6 +909,10 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                         classes="round-label",
                     )
                     self.transcript.mount(round_label)
+                    self._mount_director_note(
+                        round_index,
+                        self._round_director_notes.get(round_index, ""),
+                    )
 
                 turn = _TurnView(
                     round_index=round_index,
@@ -849,6 +941,29 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                 self._update_status_bar()
                 if follow_bottom:
                     self.call_after_refresh(self._scroll_to_bottom)
+
+            def _mount_director_note(self, round_index: int, note: str) -> None:
+                cleaned_note = note.strip()
+                if not cleaned_note or round_index in self._mounted_director_note_rounds:
+                    return
+
+                self._mounted_director_note_rounds.add(round_index)
+                note_panel = Static(
+                    Panel(
+                        Group(
+                            Text(
+                                f"Director note for round {round_index}",
+                                style="bold #feb601",
+                            ),
+                            Padding(cleaned_note, (0, 0, 0, 2)),
+                        ),
+                        border_style="#feb601",
+                        box=box.ROUNDED,
+                        style="#fafafa on #18181b",
+                    ),
+                    classes="warning",
+                )
+                self.transcript.mount(note_panel)
 
             def _write_chunk_ui(self, chunk: StreamChunk) -> None:
                 if self.current_turn is None or self.current_widget is None:
@@ -919,8 +1034,7 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                 self.run_metadata["effective_max_rounds"] = self.max_rounds_limit
                 self._result.run_metadata["effective_max_rounds"] = self.max_rounds_limit
                 self._set_message(
-                    f"Run finished: {result.termination_reason}. "
-                    "Ctrl+N adds a round, J saves JSON, M saves Markdown, X quits."
+                    f"Finished. {result.termination_reason.capitalize()}."
                 )
                 if self.auto_save:
                     self._auto_save_result()
@@ -962,8 +1076,80 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                     if self._stop_requested.is_set():
                         return
 
+            def _wait_for_turn_gate(self, _character: Character, round_index: int) -> None:
+                if not self._manual_round_mode or round_index <= self._approved_round_index:
+                    return
+
+                self._round_gate_event.clear()
+                self.call_from_thread(self._prepare_round_gate_ui, round_index)
+
+                while not self._round_gate_event.wait(timeout=0.1):
+                    if self._stop_requested.is_set():
+                        return
+
             def _resolve_max_rounds(self) -> int:
                 return self.max_rounds_limit
+
+            def _resolve_turn_context(
+                self,
+                _character: Character,
+                round_index: int,
+                _max_rounds: int,
+            ) -> dict[str, object]:
+                note = self._round_director_notes.get(round_index, "").strip()
+                if not note:
+                    return {}
+                return {"director_note": note}
+
+            def _prepare_round_gate_ui(self, round_index: int) -> None:
+                self._pending_round_index = round_index
+                note = self._round_director_notes.get(round_index, "").strip()
+                if note:
+                    self._set_message(
+                        f"Round {round_index} is waiting. Director note loaded. "
+                        "Press Enter to start or D to revise the note.",
+                        color="#feb601",
+                    )
+                else:
+                    self._set_message(
+                        f"Round {round_index} is waiting. Press D to add a director note, "
+                        "then Enter to start the round.",
+                        color="#feb601",
+                    )
+                self._update_status_bar()
+
+            def _approve_pending_round(self) -> None:
+                if self._pending_round_index is None:
+                    self._set_message("No round is waiting for approval.", color="#feb601")
+                    return
+
+                approved_round = self._pending_round_index
+                self._approved_round_index = approved_round
+                self._pending_round_index = None
+                self._round_gate_event.set()
+                self.set_focus(self.transcript)
+                self._set_message(f"Starting round {approved_round}.", color="#feb601")
+                self._update_status_bar()
+
+            def _next_note_round_index(self) -> int:
+                if self._pending_round_index is not None:
+                    return self._pending_round_index
+                if self.current_turn is not None:
+                    return self.current_turn.round_index + 1
+                if self._simulation_state is not None:
+                    return max(1, self._simulation_state.round_index)
+                if self.turn_views:
+                    return self.turn_views[-1].round_index + 1
+                return 1
+
+            def _current_round_index(self) -> int:
+                if self.current_turn is not None:
+                    return self.current_turn.round_index
+                if self._simulation_state is not None:
+                    return max(1, self._simulation_state.round_index)
+                if self.turn_views:
+                    return self.turn_views[-1].round_index
+                return 1
 
             def _set_message(self, message: str, *, color: str = "#fafafa") -> None:
                 self._disarm_ctrl_c()
@@ -1055,31 +1241,38 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                     return
 
                 self._set_message(
-                    f"Run finished: {self._result.termination_reason}. "
-                    f"Saved {export_label} transcript: {export_path}. "
-                    "X quits."
+                    f"Finished. {self._result.termination_reason.capitalize()}. "
+                    f"Saved {export_label} transcript: {export_path}."
                 )
 
             def _update_status_bar(self) -> None:
                 controls: list[str] = []
                 if self.show_thinking:
                     controls.append(
-                        "Ctrl+O collapse reasoning"
+                        "Ctrl+O: collapse reasoning"
                         if self.expanded_reasoning
-                        else "Ctrl+O expand reasoning"
+                        else "Ctrl+O: expand reasoning"
                     )
-                controls.append("Ctrl+N add round")
+                controls.append(
+                    "A: auto rounds"
+                    if self._manual_round_mode
+                    else "A: manual rounds"
+                )
+                if self._manual_round_mode:
+                    controls.append("Enter: approve round")
+                    controls.append("D: director note")
+                controls.append("Ctrl+N: add round")
                 if not self._worker_finished:
                     controls.append(
-                        "Space resume"
+                        "Space: resume"
                         if not self._resume_event.is_set()
-                        else "Space pause"
+                        else "Space: pause"
                     )
-                controls.append("J save JSON")
-                controls.append("M save MD")
-                controls.append("X quit")
-                controls.append("Ctrl+C quit")
-                controls.append("End bottom")
+                controls.append("J: save JSON")
+                controls.append("M: save MD")
+                controls.append("X: quit")
+                controls.append("Ctrl+C: quit")
+                controls.append("End: bottom")
                 hint = " | ".join(controls)
 
                 if self._worker_finished and self._result is not None:
@@ -1101,6 +1294,8 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                     status = f"{status} | exiting"
                 elif not self._resume_event.is_set() and not self._worker_finished:
                     status = f"{status} | paused"
+                elif self._pending_round_index is not None:
+                    status = f"{status} | waiting for round {self._pending_round_index}"
                 elif time.monotonic() <= self._ctrl_c_armed_until:
                     status = f"{status} | Ctrl+C again to quit"
 

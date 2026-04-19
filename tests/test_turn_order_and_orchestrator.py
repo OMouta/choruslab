@@ -96,6 +96,23 @@ class TurnOrderAndOrchestratorTests(unittest.TestCase):
             [turn.speaker for turn in second_result.transcript.turns],
         )
 
+    def test_orchestrator_records_director_note_from_turn_context(self) -> None:
+        scenario = make_scenario(max_rounds=1)
+        orchestrator = SimulationOrchestrator(
+            providers={"ollama": StaticProvider(["Reply one.", "Reply two."])},
+            config=OrchestratorConfig(stream=False),
+        )
+
+        result = orchestrator.run(
+            scenario,
+            resolve_turn_context=lambda _character, round_index, _max_rounds: {
+                "director_note": f"Round {round_index} note"
+            },
+        )
+
+        self.assertEqual("Round 1 note", result.transcript.turns[0].metadata["director_note"])
+        self.assertEqual("Round 1 note", result.transcript.turns[1].metadata["director_note"])
+
     def test_orchestrator_terminates_after_provider_failure_threshold(self) -> None:
         scenario = make_scenario(max_rounds=3)
         orchestrator = SimulationOrchestrator(

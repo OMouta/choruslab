@@ -17,6 +17,10 @@ def build_character_prompt(
     character: Character,
     transcript_turns: Sequence[TranscriptTurn] | None = None,
     transcript_window_size: int = 8,
+    *,
+    current_round: int | None = None,
+    max_rounds: int | None = None,
+    director_note: str = "",
 ) -> str:
     """Build a deterministic turn prompt for a scenario character."""
     if transcript_window_size < 0:
@@ -45,6 +49,12 @@ def build_character_prompt(
         "",
         "Private knowledge",
         character.private_knowledge or "No private knowledge provided.",
+        "",
+        "Round status",
+        _format_round_status(current_round=current_round, max_rounds=max_rounds),
+        "",
+        "Director note",
+        director_note or "No additional director note for this round.",
         "",
         "Recent conversation",
         _format_recent_conversation(recent_turns),
@@ -97,6 +107,23 @@ def _format_recent_conversation(turns: Sequence[TranscriptTurn]) -> str:
         formatted_turns.append(f"- {speaker_label}: {text}")
 
     return "\n".join(formatted_turns)
+
+
+def _format_round_status(*, current_round: int | None, max_rounds: int | None) -> str:
+    """Format current-round guidance for prompt inclusion."""
+    if not isinstance(current_round, int) or current_round < 1:
+        return "Current round information unavailable."
+
+    if not isinstance(max_rounds, int) or max_rounds < current_round:
+        return f"Current round: {current_round}"
+
+    rounds_remaining = max_rounds - current_round + 1
+    return "\n".join(
+        [
+            f"Current round: {current_round} of {max_rounds}",
+            f"Rounds remaining including this one: {rounds_remaining}",
+        ]
+    )
 
 
 def _get_turn_field(turn: TranscriptTurn, *field_names: str) -> str:
