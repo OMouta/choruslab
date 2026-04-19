@@ -11,6 +11,7 @@ CLI-first, local-first multi-agent scenario simulator.
 ChorusLab lets you define a YAML scenario with multiple AI characters, assign each one a local model, and run the conversation turn-by-turn in your terminal.
 
 - `choruslab run`
+- `choruslab resume`
 - `choruslab validate`
 - `choruslab list-models`
 - `choruslab doctor`
@@ -47,7 +48,7 @@ py -3 -m choruslab.cli.app run scenarios/trolley.yaml
 You can also resume from a saved JSON transcript:
 
 ```bash
-py -3 -m choruslab.cli.app run transcripts/trolley.json
+py -3 -m choruslab.cli.app resume transcripts/trolley.json
 ```
 
 ### 5. Save a transcript
@@ -118,6 +119,16 @@ Validate YAML structure, schema rules, provider identifiers, and model availabil
 py -3 -m choruslab.cli.app validate scenarios/negotiation.yaml
 ```
 
+### `resume`
+
+Open a saved JSON transcript for review without automatically starting the next round.
+
+```bash
+py -3 -m choruslab.cli.app resume transcripts/trolley.json
+```
+
+In the interactive TUI, you can review the saved conversation first and only continue when you choose to.
+
 ### `list-models`
 
 List locally available Ollama models.
@@ -179,10 +190,10 @@ If you pass `--save` without `--output`, ChorusLab writes a timestamped JSON tra
 Saved JSON transcripts can be loaded back into `run` to continue a conversation from the recorded state:
 
 ```bash
-py -3 -m choruslab.cli.app run transcripts/trolley-20260419T120000Z.json
+py -3 -m choruslab.cli.app resume transcripts/trolley-20260419T120000Z.json
 ```
 
-When resuming from JSON, ChorusLab reloads the original scenario from the transcript's `config_reference`, restores the transcript and turn order, and continues from the next speaker.
+When opening a saved JSON transcript, ChorusLab reloads the original scenario from the transcript's `config_reference`, restores the transcript and turn order, and lets you decide whether to continue from the next speaker.
 
 ## Prompt Behavior
 

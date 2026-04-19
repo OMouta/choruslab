@@ -13,6 +13,7 @@ from choruslab.storage import (
     export_simulation_to_json,
     load_simulation_resume,
 )
+from choruslab.cli.commands.run import _export_transcript
 
 from tests.helpers import make_result, make_scenario
 
@@ -132,3 +133,30 @@ class ExporterTests(unittest.TestCase):
         self.assertIsNone(state.termination_reason)
         self.assertEqual(2, run_metadata["effective_max_rounds"])
         self.assertEqual("max rounds reached", run_metadata["resumed_from_termination_reason"])
+
+    def test_export_transcript_can_force_markdown_without_output_path(self) -> None:
+        result = make_result(
+            turns=[{"speaker": "Alpha", "text": "Opening argument."}],
+        )
+
+        with TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            scenario_path = temp_path / "scenario.yaml"
+            scenario_path.write_text("title: Placeholder\n", encoding="utf-8")
+
+            original_cwd = Path.cwd()
+            try:
+                import os
+
+                os.chdir(temp_path)
+                export_path, export_label = _export_transcript(
+                    result,
+                    scenario_file=str(scenario_path),
+                    output=None,
+                    export_format="markdown",
+                )
+            finally:
+                os.chdir(original_cwd)
+
+        self.assertEqual("Markdown", export_label)
+        self.assertEqual(".md", export_path.suffix)

@@ -8,6 +8,7 @@ from unittest.mock import patch
 from typer.testing import CliRunner
 
 from choruslab.cli.app import app
+from choruslab.core.state import SimulationState
 from choruslab.providers import StreamChunk
 
 from tests.helpers import make_result, make_scenario
@@ -131,3 +132,34 @@ class RunOutputTests(unittest.TestCase):
         self.assertIn("Reasoning trace.", result.output)
         self.assertIn("Answer:", result.output)
         self.assertIn("Final answer.", result.output)
+
+    def test_resume_command_loads_transcript_without_restarting_run(self) -> None:
+        scenario = make_scenario(max_rounds=1)
+        state = SimulationState()
+        state.append_turn(
+            speaker="Alpha",
+            provider="ollama",
+            model="gemma4:e4b",
+            text="Opening move.",
+        )
+        state.append_turn(
+            speaker="Beta",
+            provider="ollama",
+            model="gemma4:e4b",
+            text="Response.",
+        )
+        state.round_index = 2
+        state.active_character_index = 0
+
+        with patch(
+            "choruslab.cli.commands.run.load_simulation_resume",
+            return_value=(scenario, state, {"effective_max_rounds": 2}, "scenario.yaml"),
+        ):
+            result = self.runner.invoke(app, ["resume", "saved.json", "--no-color"])
+
+        self.assertEqual(0, result.exit_code)
+        self.assertIn("Test Scenario", result.output)
+        self.assertIn("[Round 1]", result.output)
+        self.assertIn("Alpha (gemma4:e4b)", result.output)
+        self.assertIn("Opening move.", result.output)
+        self.assertIn("Loaded transcript. Next round would start at round 2.", result.output)

@@ -69,6 +69,23 @@ def run(
     )
 
 
+@app.command("resume")
+def resume(
+    transcript_file: str,
+    no_color: bool = typer.Option(
+        False,
+        "--no-color",
+        help="Disable ANSI color styling for transcript output.",
+    ),
+) -> None:
+    """Open a saved JSON transcript without automatically continuing the run."""
+    run_command(
+        transcript_file,
+        no_color=no_color,
+        review_mode=True,
+    )
+
+
 @app.command("validate")
 def validate(scenario_file: str) -> None:
     """Validate a scenario file."""

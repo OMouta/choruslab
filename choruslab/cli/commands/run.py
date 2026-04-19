@@ -43,6 +43,7 @@ def run_command(
     save: bool = False,
     output: Path | None = None,
     no_color: bool = False,
+    review_mode: bool = False,
 ) -> None:
     """Run a validated scenario and print a simple transcript."""
     console = Console(no_color=no_color)
@@ -50,7 +51,13 @@ def run_command(
     resume_run_metadata: dict[str, object] | None = None
     active_scenario_file = scenario_file
 
-    if Path(scenario_file).suffix.casefold() == ".json":
+    is_transcript_input = Path(scenario_file).suffix.casefold() == ".json"
+
+    if review_mode and not is_transcript_input:
+        console.print("[red]Run failed:[/red] `resume` expects a saved `.json` transcript.")
+        raise typer.Exit(code=1)
+
+    if is_transcript_input:
         try:
             scenario, run_state, resume_run_metadata, resolved_scenario_file = load_simulation_resume(
                 scenario_file
@@ -92,6 +99,10 @@ def run_command(
     )
     used_textual_ui = _should_use_textual_ui(console=console, no_color=no_color)
 
+    if review_mode and not used_textual_ui:
+        _print_loaded_transcript(console, scenario, run_state)
+        return
+
     if used_textual_ui:
         result = _run_with_textual_ui(
             scenario,
@@ -103,6 +114,7 @@ def run_command(
             scenario_file=active_scenario_file,
             save=save,
             output=output,
+            start_in_review_mode=review_mode,
         )
     else:
         transcript_printer = _LiveTranscriptPrinter(
@@ -227,6 +239,7 @@ def _run_with_textual_ui(
     scenario_file: str,
     save: bool,
     output: Path | None,
+    start_in_review_mode: bool = False,
 ):
     """Run the simulation inside the Textual TUI."""
     app = _SimulationRunApp(
@@ -239,6 +252,7 @@ def _run_with_textual_ui(
         scenario_file=scenario_file,
         save=save,
         output=output,
+        start_in_review_mode=start_in_review_mode,
     )
     outcome = app.run()
 
@@ -262,6 +276,38 @@ def _result_failure_message(result) -> str | None:
         return result.state.last_provider_error
 
     return None
+
+
+def _print_loaded_transcript(
+    console: Console,
+    scenario: Scenario,
+    state: SimulationState | None,
+) -> None:
+    """Print a saved transcript without starting a new run."""
+    console.print(f"[bold]{scenario.title}[/bold]")
+
+    if state is None or not state.transcript.turns:
+        console.print("No transcript turns were loaded.")
+        return
+
+    current_round: int | None = None
+    for turn in state.transcript.turns:
+        if turn.round_index != current_round:
+            console.print()
+            console.print(Text(f"[Round {turn.round_index}]", style="bold"))
+            console.print()
+            current_round = turn.round_index
+
+        header = Text()
+        header.append(turn.speaker)
+        header.append(" ")
+        header.append(f"({turn.model})", style="dim")
+        console.print(header)
+        console.print(Padding(turn.text, (0, 0, 1, 2)))
+
+    console.print(
+        f"Loaded transcript. Next round would start at round {state.round_index}."
+    )
 
 
 class _LiveTranscriptPrinter:
@@ -505,6 +551,7 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
         scenario_file: str,
         save: bool,
         output: Path | None,
+        start_in_review_mode: bool = False,
         stay_open_on_finish: bool = True,
     ):
         from textual.app import App, ComposeResult
@@ -593,6 +640,7 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                 self.scenario_file = scenario_file
                 self.auto_save = save or output is not None
                 self.output = output
+                self.start_in_review_mode = start_in_review_mode
                 self.stay_open_on_finish = stay_open_on_finish
                 configured_rounds = run_metadata.get("effective_max_rounds")
                 if not isinstance(configured_rounds, int) or configured_rounds < 1:
@@ -614,6 +662,7 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                 self._round_gate_event.set()
                 self._stop_requested = threading.Event()
                 self._worker_finished = False
+                self._worker_started = False
                 self._exit_when_finished = False
                 self._result = None
                 self._error: Exception | None = None
@@ -644,10 +693,26 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                 self.set_focus(self.transcript)
                 self._mount_banner()
                 self._mount_existing_transcript()
-                self._set_message("Running simulation...")
+                if self.start_in_review_mode:
+                    self._manual_round_mode = True
+                    if self._can_continue_from_loaded_transcript():
+                        next_round = self._next_note_round_index()
+                        self._prepare_round_gate_ui(next_round)
+                        self._set_message(
+                            f"Transcript loaded. Round {next_round} is ready when you are.",
+                            color="#feb601",
+                        )
+                    else:
+                        self._set_message(
+                            "Transcript loaded. Add a round to continue or review the conversation.",
+                            color="#feb601",
+                        )
+                else:
+                    self._set_message("Running simulation...")
                 self._update_status_bar()
                 self.set_interval(0.12, self._tick_spinner)
-                threading.Thread(target=self._run_simulation, daemon=True).start()
+                if not self.start_in_review_mode:
+                    self._start_worker()
 
             def on_input_submitted(self, event: Input.Submitted) -> None:
                 if event.input is not self.note_input:
@@ -865,6 +930,13 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                 )
                 self._update_status_bar()
 
+            def _start_worker(self) -> None:
+                if self._worker_started:
+                    return
+
+                self._worker_started = True
+                threading.Thread(target=self._run_simulation, daemon=True).start()
+
             def _run_simulation(self) -> None:
                 try:
                     result = self.orchestrator.run(
@@ -1028,6 +1100,7 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
 
             def _finish_with_result(self, result) -> None:
                 self._worker_finished = True
+                self._worker_started = False
                 self._resume_event.set()
                 self._result = result
                 self._simulation_state = result.state
@@ -1046,6 +1119,7 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
 
             def _finish_with_error(self, error: Exception) -> None:
                 self._worker_finished = True
+                self._worker_started = False
                 self._resume_event.set()
                 self._error = error
                 self._render_message(
@@ -1130,6 +1204,8 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                 self.set_focus(self.transcript)
                 self._set_message(f"Starting round {approved_round}.", color="#feb601")
                 self._update_status_bar()
+                if not self._worker_started and not self._worker_finished:
+                    self._start_worker()
 
             def _next_note_round_index(self) -> int:
                 if self._pending_round_index is not None:
@@ -1150,6 +1226,11 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                 if self.turn_views:
                     return self.turn_views[-1].round_index
                 return 1
+
+            def _can_continue_from_loaded_transcript(self) -> bool:
+                if self._simulation_state is None:
+                    return False
+                return self._simulation_state.round_index <= self.max_rounds_limit
 
             def _set_message(self, message: str, *, color: str = "#fafafa") -> None:
                 self._disarm_ctrl_c()
@@ -1206,6 +1287,7 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
                         self._result,
                         scenario_file=self.scenario_file,
                         output=_resolve_tui_output_path(self.output, export_format=export_format),
+                        export_format=export_format,
                     )
                 except TranscriptExportError as exc:
                     self._render_message(
@@ -1311,11 +1393,17 @@ class _SimulationRunApp:  # pragma: no cover - exercised through live terminal r
         return _App()
 
 
-def _export_transcript(result, *, scenario_file: str, output: Path | None) -> tuple[Path, str]:
+def _export_transcript(
+    result,
+    *,
+    scenario_file: str,
+    output: Path | None,
+    export_format: str | None = None,
+) -> tuple[Path, str]:
     """Export the transcript in the format implied by the output path."""
-    export_format = _resolve_export_format(output)
+    resolved_format = export_format or _resolve_export_format(output)
 
-    if export_format == "markdown":
+    if resolved_format == "markdown":
         path = export_simulation_to_markdown(
             result,
             scenario_path=scenario_file,
